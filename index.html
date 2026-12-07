@@ -26,4 +26,140 @@ if (window.wcs) {
   wcs_do();
 }
 </script>
+<script id="nz-button-tracking">
+(function (w, d) {
+  'use strict';
+  if (w.__nzButtonTracking) return;
+  w.__nzButtonTracking = '20261207-v1';
+  var game = /\/game\/?$/.test(w.location.pathname);
+  var selector = 'a[href], button, summary';
+  var records = new WeakMap(), observed = new Set(), seen = new Set();
+  var serials = {}, scanPending = false;
+  var locations = {hero:'첫 화면',cases:'해결 사례',standard:'작업 기준',cost:'비용 안내',faq:'자주 묻는 질문',contact:'하단 상담',reviews:'고객 후기'};
+  function clean(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+  function context() {
+    if (!game) return {page_name:'메인 랜딩',screen_name:'메인 랜딩',coupon_type:'없음'};
+    var s = typeof state === 'string' ? state : 'ready';
+    var screens = {ready:'게임 시작 화면',playing:'게임 진행',paused:'게임 일시정지',boss:'보스 화면',arriving:'출동 연출',jet:'세척 연출',sweep:'쿠폰 발급 대기',done:'쿠폰 발급 후'};
+    return {page_name:'쿠폰 게임',screen_name:screens[s] || '게임 진행',coupon_type:s === 'done' && typeof activeCoupon !== 'undefined' ? activeCoupon.id : '없음'};
+  }
+  function label(el) {
+    var text = clean(el.innerText || el.textContent);
+    if (!/[\p{L}\p{N}]/u.test(text)) text = clean(el.getAttribute('aria-label'));
+    return text.slice(0, 100);
+  }
+  function placement(el) {
+    if (game) {
+      if (el.closest('#result')) return '게임 결과 버튼';
+      if (el.closest('header')) return '게임 상단';
+      if (el.closest('#targets')) return '게임 타격 버튼';
+      return '게임 조작 버튼';
+    }
+    if (el.closest('.mobile-contact')) return '모바일 하단 고정';
+    if (el.closest('header')) return '상단 메뉴';
+    if (el.closest('footer')) return '하단 메뉴';
+    var section = el.closest('section');
+    return section ? (locations[section.id] || (section.classList.contains('hero') ? '첫 화면' : section.classList.contains('game-section') ? '쿠폰 게임 안내' : '본문')) : '기타';
+  }
+  function register(el) {
+    if (!el || el.hasAttribute('download')) return null;
+    var name = label(el);
+    if (!name) return null;
+    var r = records.get(el);
+    if (!r) {
+      var loc = placement(el), n = (serials[loc] || 0) + 1;
+      serials[loc] = n;
+      // Target IDs are random per spawn; aggregate by accessible enemy label.
+      var id = el.closest('#targets') ? 'target_' + name : el.id || loc + '_' + n;
+      r = {id:id, timer:null, visible:false};
+      records.set(el,r);
+      if (io) { observed.add(el); io.observe(el); }
+    }
+    return r;
+  }
+  function details(el) {
+    var r = register(el);
+    if (!r) return null;
+    return Object.assign(context(), {button_id:r.id,button_name:label(el),button_location:placement(el)});
+  }
+  function key(p) { return [p.page_name,p.screen_name,p.button_id,p.button_name,p.coupon_type].join('|'); }
+  function send(name,p) {
+    try { if (typeof w.gtag === 'function') w.gtag('event', name, p); } catch (_) {}
+  }
+  function visible(el) {
+    if (!el.isConnected || d.hidden || el.disabled) return false;
+    var r = el.getBoundingClientRect(), s = w.getComputedStyle(el);
+    if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none') return false;
+    for (var parent=el;parent;parent=parent.parentElement) {
+      var ps=w.getComputedStyle(parent);
+      if (Number(ps.opacity)===0 || ps.visibility==='hidden') return false;
+    }
+    var width = Math.max(0, Math.min(r.right,w.innerWidth)-Math.max(r.left,0));
+    var height = Math.max(0, Math.min(r.bottom,w.innerHeight)-Math.max(r.top,0));
+    return width * height >= r.width * r.height * 0.5;
+  }
+  function exposure(el,force) {
+    var r = records.get(el), p = details(el);
+    if (!r || !p || !visible(el)) return;
+    var k = key(p);
+    if (seen.has(k)) return;
+    if (force) {
+      clearTimeout(r.timer); r.timer=null;
+      seen.add(k); send('nz_button_view',p); return;
+    }
+    if (r.timer) return;
+    r.timer = setTimeout(function () {
+      r.timer=null;
+      var latest=details(el);
+      if (latest && key(latest)===k && visible(el) && !seen.has(k)) {
+        seen.add(k); send('nz_button_view',latest);
+      }
+    },1000);
+  }
+  var io = typeof w.IntersectionObserver === 'function' ? new w.IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      var r=records.get(entry.target); if (!r) return;
+      r.visible=entry.isIntersecting && entry.intersectionRatio>=0.5;
+      if (r.visible) exposure(entry.target,false);
+      else {clearTimeout(r.timer); r.timer=null;}
+    });
+  },{threshold:[0,0.5,1]}) : null;
+  function scan() {
+    scanPending=false;
+    observed.forEach(function(el) { if (!el.isConnected) {io.unobserve(el);observed.delete(el);} });
+    d.querySelectorAll(selector).forEach(function(el) {
+      var r=register(el); if (r && (!io || r.visible)) exposure(el,false);
+    });
+  }
+  function scheduleScan() { if (!scanPending) {scanPending=true;w.requestAnimationFrame(scan);} }
+  function click(event) {
+    if (event.button > 0 || (event.type==='pointerdown' && event.isPrimary===false)) return;
+    var el=event.target.closest && event.target.closest(selector);
+    if (!el || el.disabled || !visible(el)) return;
+    var target=!!el.closest('#targets');
+    if (event.type==='pointerdown' && !target) return;
+    // Game targets use pointerdown and suppress click; keyboard activation uses detail=0.
+    if (event.type==='click' && target && event.detail>0) return;
+    var p=details(el); if (!p) return;
+    exposure(el,true);
+    send('nz_button_click',p);
+    // Landing already owns consultation_start and the Karrot Lead event.
+    if (game && el.matches('a[href]')) {
+      var href=el.getAttribute('href'), channel=href.startsWith('tel:')?'전화 상담':href.startsWith('https://pf.kakao.com/_sgJPX')?'카카오 상담':null;
+      if (channel) send('consultation_start',Object.assign({},p,{contact_channel:channel}));
+    }
+  }
+  d.addEventListener('click',click,true);
+  d.addEventListener('pointerdown',click,true);
+  d.addEventListener('visibilitychange',function() {
+    if (d.hidden) observed.forEach(function(el) {var r=records.get(el);clearTimeout(r.timer);r.timer=null;});
+    else scheduleScan();
+  });
+  w.addEventListener('scroll',scheduleScan,{passive:true});
+  w.addEventListener('resize',scheduleScan,{passive:true});
+  new MutationObserver(scheduleScan).observe(d.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','class','style','disabled','aria-label','open']});
+  scan();
+})(window, document);
+
+</script>
 </body></html>
